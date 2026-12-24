@@ -22,7 +22,7 @@ or licensed Dolby output.
 
 Build with the exact CB1-patched FFmpeg and libplacebo from the same stack:
 `cmake -S adapters/windows-sdr -B <build> -G Ninja` with the MinGW UCRT C
-compiler and matching pkg-config search paths; then `cmake --build <build>`
+compiler, matching pkg-config search paths, and `-DCMAKE_INSTALL_PREFIX=<prefix>`; then `cmake --build <build>`
 and `cmake --install <build> --prefix <prefix>`. Run
 `cb1-d3d11-reshape.exe` for hardware scalar and exact cache-copy tests,
 `cb1-d3d11-sdr-decode.exe fixture.mp4 [--el]` for actual software decode,

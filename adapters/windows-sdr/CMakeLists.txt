@@ -13,7 +13,8 @@ add_library(dvbridge_sdr_d3d11 STATIC
   "${CB1}/src/dvbridge_sdr_d3d11.c"
   "${CB1}/src/dvbridge_core.c" "${CB1}/src/dvbridge_placebo.c"
   "${CB1}/src/dvbridge_policy.c" "${CB1}/src/cb1_hdr10_expert.c"
-  "${CB1}/src/dvbridge_creative.c" "${CB1}/adapters/mpv/dv_host.c")
+  "${CB1}/src/dvbridge_creative.c" "${CB1}/src/cb1_master_ipt.c"
+  "${CB1}/src/cb1_master_reference.c" "${CB1}/adapters/mpv/dv_host.c")
 target_compile_features(dvbridge_sdr_d3d11 PUBLIC c_std_11)
 target_compile_options(dvbridge_sdr_d3d11 PRIVATE -ffunction-sections -fdata-sections)
 target_include_directories(dvbridge_sdr_d3d11 PUBLIC "${CB1}/src" "${CB1}/adapters/mpv")
