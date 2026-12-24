@@ -353,27 +353,47 @@ foreach(name fused_exact lanczos_exact)
   add_executable(${name} task3_${name}.c)
   target_link_libraries(${name} PRIVATE dvbridge_core)
 endforeach()
-set(CB1_FFMPEG_SOURCE "" CACHE PATH "Configured pinned modified FFmpeg producer source for layout test")
-if(NOT EXISTS "${CB1_FFMPEG_SOURCE}/libavcodec/dovi_rpudec.c" OR
-   NOT EXISTS "${CB1_FFMPEG_SOURCE}/config.h")
-  message(FATAL_ERROR "CB1_FFMPEG_SOURCE must name configured matched producer sources")
-endif()
-# The included producer uses private FFmpeg helpers, not shared-library exports.
-add_executable(ffmpeg_metadata_layout ffmpeg_metadata_layout.c
-  "${CB1_FFMPEG_SOURCE}/libavcodec/dovi_rpu.c"
-  "${CB1_FFMPEG_SOURCE}/libavcodec/golomb.c")
-file(READ "${PROJECT_SOURCE_DIR}/config/dependencies.json" dependency_lock)
-foreach(path libavcodec/dovi_rpudec.c libavutil/dovi_meta.h)
-  string(JSON expected_digest GET "${dependency_lock}" modified_sources "ffmpeg/${path}")
-  file(SHA256 "${CB1_FFMPEG_SOURCE}/${path}" actual_digest)
-  if(NOT actual_digest STREQUAL expected_digest)
-    message(FATAL_ERROR "Modified FFmpeg producer source identity mismatch: ${path}")
+option(CB1_PORT_TESTS "Run tests with an independently validated FFmpeg port (not pinned producer qualification)" OFF)
+if(CB1_PORT_TESTS)
+  # The pinned hash qualification is not a successful test on another producer.
+  # Keep it unchanged in its default mode and report the distinction explicitly.
+  message(WARNING "CB1_PORT_TESTS: pinned ffmpeg_metadata_layout source/hash qualification not applicable; separately validate the port producer")
+  pkg_check_modules(CB1PortAvutil REQUIRED IMPORTED_TARGET libavutil)
+  pkg_check_modules(CB1PortAvcodec REQUIRED IMPORTED_TARGET libavcodec)
+  include(CheckCSourceRuns)
+  set(CMAKE_REQUIRED_LIBRARIES PkgConfig::CB1PortAvutil PkgConfig::CB1PortAvcodec)
+  unset(CB1_PORT_PRODUCER_ABI CACHE)
+  check_c_source_runs("#include <libavutil/dovi_meta.h>\n#include <libavcodec/avcodec.h>\nint main(void) { uint64_t expected = av_dovi_cb1_metadata_abi_expected(); return !expected || av_dovi_cb1_metadata_abi() != expected || avcodec_dovi_cb1_metadata_abi() != expected; }" CB1_PORT_PRODUCER_ABI)
+  unset(CMAKE_REQUIRED_LIBRARIES)
+  if(NOT CB1_PORT_PRODUCER_ABI)
+    message(FATAL_ERROR "CB1 port tests require exact matching libavcodec/libavutil producer ABI markers")
   endif()
-endforeach()
-target_compile_definitions(ffmpeg_metadata_layout PRIVATE HAVE_AV_CONFIG_H)
-target_include_directories(ffmpeg_metadata_layout BEFORE PRIVATE "${CB1_FFMPEG_SOURCE}")
-target_link_libraries(ffmpeg_metadata_layout PRIVATE dvbridge_core)
-add_test(NAME ffmpeg_metadata_layout COMMAND ffmpeg_metadata_layout)
+  add_executable(ffmpeg_port_abi ffmpeg_port_abi.c)
+  target_link_libraries(ffmpeg_port_abi PRIVATE PkgConfig::CB1PortAvutil PkgConfig::CB1PortAvcodec)
+  add_test(NAME ffmpeg_port_abi COMMAND ffmpeg_port_abi)
+else()
+  set(CB1_FFMPEG_SOURCE "" CACHE PATH "Configured pinned modified FFmpeg producer source for layout test")
+  if(NOT EXISTS "${CB1_FFMPEG_SOURCE}/libavcodec/dovi_rpudec.c" OR
+     NOT EXISTS "${CB1_FFMPEG_SOURCE}/config.h")
+    message(FATAL_ERROR "CB1_FFMPEG_SOURCE must name configured matched producer sources")
+  endif()
+  # The included producer uses private FFmpeg helpers, not shared-library exports.
+  add_executable(ffmpeg_metadata_layout ffmpeg_metadata_layout.c
+    "${CB1_FFMPEG_SOURCE}/libavcodec/dovi_rpu.c"
+    "${CB1_FFMPEG_SOURCE}/libavcodec/golomb.c")
+  file(READ "${PROJECT_SOURCE_DIR}/config/dependencies.json" dependency_lock)
+  foreach(path libavcodec/dovi_rpudec.c libavutil/dovi_meta.h)
+    string(JSON expected_digest GET "${dependency_lock}" modified_sources "ffmpeg/${path}")
+    file(SHA256 "${CB1_FFMPEG_SOURCE}/${path}" actual_digest)
+    if(NOT actual_digest STREQUAL expected_digest)
+      message(FATAL_ERROR "Modified FFmpeg producer source identity mismatch: ${path}")
+    endif()
+  endforeach()
+  target_compile_definitions(ffmpeg_metadata_layout PRIVATE HAVE_AV_CONFIG_H)
+  target_include_directories(ffmpeg_metadata_layout BEFORE PRIVATE "${CB1_FFMPEG_SOURCE}")
+  target_link_libraries(ffmpeg_metadata_layout PRIVATE dvbridge_core)
+  add_test(NAME ffmpeg_metadata_layout COMMAND ffmpeg_metadata_layout)
+endif()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME master_oracle COMMAND "${Python3_EXECUTABLE}" -m unittest discover
   -s "${CMAKE_CURRENT_SOURCE_DIR}/reference" -p test_dovi_master_reference.py)
@@ -418,30 +438,46 @@ add_test(NAME reference_contract COMMAND "${Python3_EXECUTABLE}" -m unittest dis
   -s "${CMAKE_CURRENT_SOURCE_DIR}/reference" -p "test_*.py" -v)
 add_test(NAME reference_fixed_vectors COMMAND "${Python3_EXECUTABLE}"
   "${CMAKE_CURRENT_SOURCE_DIR}/reference/reference.py")
-set(CB1_FFMPEG_STOCK_SOURCE "" CACHE PATH "Unmodified same-version FFmpeg source tree")
-if(NOT EXISTS "${CB1_FFMPEG_STOCK_SOURCE}/libavutil/dovi_meta.h")
-  message(FATAL_ERROR "CB1_FFMPEG_STOCK_SOURCE required for same-version rejection test")
+if(CB1_PORT_TESTS)
+  set(CB1_PORT_STOCK_INCLUDE "" CACHE PATH "Installed matched-version stock FFmpeg headers for rejection test")
+  if(NOT EXISTS "${CB1_PORT_STOCK_INCLUDE}/libavutil/dovi_meta.h")
+    message(FATAL_ERROR "CB1_PORT_STOCK_INCLUDE must name real stock headers")
+  endif()
+  message(STATUS "CB1_PORT_TESTS: replacing pinned 9.0.2 stock-header rejection with actual current-version stock-header rejection")
+  add_test(NAME ffmpeg_port_stock_header_rejected COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ffmpeg_port_stock_rejected.py"
+    --compiler "${CMAKE_C_COMPILER}" --matched "${CB1PortAvutil_INCLUDE_DIRS}"
+    --stock "${CB1_PORT_STOCK_INCLUDE}" --work-dir "${CMAKE_CURRENT_BINARY_DIR}")
+else()
+  set(CB1_FFMPEG_STOCK_SOURCE "" CACHE PATH "Unmodified same-version FFmpeg source tree")
+  if(NOT EXISTS "${CB1_FFMPEG_STOCK_SOURCE}/libavutil/dovi_meta.h")
+    message(FATAL_ERROR "CB1_FFMPEG_STOCK_SOURCE required for same-version rejection test")
+  endif()
+  add_test(NAME ffmpeg_stock_header_rejected COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_extraction.py" stock_headers_rejected
+    --stock "${CB1_FFMPEG_STOCK_SOURCE}" --prefix "${CMAKE_PREFIX_PATH}")
 endif()
-add_test(NAME ffmpeg_stock_header_rejected COMMAND "${Python3_EXECUTABLE}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/test_extraction.py" stock_headers_rejected
-  --stock "${CB1_FFMPEG_STOCK_SOURCE}" --prefix "${CMAKE_PREFIX_PATH}")
 add_test(NAME engine_has_no_kodi_dependency COMMAND "${Python3_EXECUTABLE}"
   "${CMAKE_CURRENT_SOURCE_DIR}/test_extraction.py" engine_has_no_kodi_dependency
   --prefix "${CMAKE_PREFIX_PATH}")
 add_test(NAME source_privacy_license_checks COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/verify.py")
-set(CB1_CUMULATIVE_SOURCE "" CACHE PATH "Corrected cumulative Kodi tree for byte identity")
-set(CB1_REFERENCE "" CACHE FILEPATH "Read-only corrected native/Basic reference")
-set(CB1_SOURCE_COMMIT "" CACHE STRING "Explicit full extracted source identity")
-if(NOT CB1_CUMULATIVE_SOURCE OR NOT CB1_REFERENCE OR NOT CB1_SOURCE_COMMIT)
-  message(FATAL_ERROR "CB1_CUMULATIVE_SOURCE, CB1_REFERENCE and CB1_SOURCE_COMMIT are required")
+if(CB1_PORT_TESTS)
+  message(WARNING "CB1_PORT_TESTS: pinned cumulative Kodi extraction identity and frozen native/Basic reference qualification not run; independent port compatibility tests are not those qualifications")
+else()
+  set(CB1_CUMULATIVE_SOURCE "" CACHE PATH "Corrected cumulative Kodi tree for byte identity")
+  set(CB1_REFERENCE "" CACHE FILEPATH "Read-only corrected native/Basic reference")
+  set(CB1_SOURCE_COMMIT "" CACHE STRING "Explicit full extracted source identity")
+  if(NOT CB1_CUMULATIVE_SOURCE OR NOT CB1_REFERENCE OR NOT CB1_SOURCE_COMMIT)
+    message(FATAL_ERROR "CB1_CUMULATIVE_SOURCE, CB1_REFERENCE and CB1_SOURCE_COMMIT are required")
+  endif()
+  add_test(NAME extraction_matches_cumulative_tree COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_extraction.py" extraction_matches_cumulative_tree
+    --cumulative "${CB1_CUMULATIVE_SOURCE}")
+  add_test(NAME frozen_reference COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/freeze-reference.py"
+    --binary "$<TARGET_FILE:frozen_reference>" --source-commit "${CB1_SOURCE_COMMIT}"
+    --probe-contract native-basic-v1 --reference "${CB1_REFERENCE}" --native-only --historical-native
+    --evidence-dir "${CMAKE_CURRENT_BINARY_DIR}/reference-evidence" --runs 3)
 endif()
-add_test(NAME extraction_matches_cumulative_tree COMMAND "${Python3_EXECUTABLE}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/test_extraction.py" extraction_matches_cumulative_tree
-  --cumulative "${CB1_CUMULATIVE_SOURCE}")
-add_test(NAME frozen_reference COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/freeze-reference.py"
-  --binary "$<TARGET_FILE:frozen_reference>" --source-commit "${CB1_SOURCE_COMMIT}"
-  --probe-contract native-basic-v1 --reference "${CB1_REFERENCE}" --native-only --historical-native
-  --evidence-dir "${CMAKE_CURRENT_BINARY_DIR}/reference-evidence" --runs 3)
 get_property(engine_tests DIRECTORY PROPERTY TESTS)
 set_tests_properties(${engine_tests} PROPERTIES ENVIRONMENT
   "LIBGL_ALWAYS_SOFTWARE=1;GALLIUM_DRIVER=llvmpipe;EGL_PLATFORM=surfaceless;UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1;ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:detect_leaks=1:print_summary=1")

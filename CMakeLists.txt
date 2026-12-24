@@ -22,3 +22,36 @@ if(CB1_BUILD_TESTS)
   add_compile_options(-UNDEBUG)
   add_subdirectory(tests)
 endif()
+
+# Standalone development SDK; Kodi's embedded build continues unchanged.
+option(CB1_INSTALL_SDK "Install PIC core and host adapter contract for a matched player" OFF)
+if(CB1_INSTALL_SDK)
+  if(CB1_ENABLE_HDR10_AI)
+    message(FATAL_ERROR "The standalone Reference SDK does not distribute the optional HDR10 AI bundle")
+  endif()
+  include(GNUInstallDirs)
+  target_sources(dvbridge_core PRIVATE adapters/mpv/dv_host.c)
+  target_include_directories(dvbridge_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/adapters/mpv")
+  if(TARGET ${APP_NAME_LC}::OpenGl)
+    set(CB1_PC_GL gl)
+  else()
+    set(CB1_PC_GL glesv2)
+  endif()
+  configure_file(adapters/mpv/dvbridge-core.pc.in dvbridge-core.pc @ONLY)
+  install(TARGETS dvbridge_core ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  install(FILES
+    src/dvbridge_render.h src/dvbridge_core.h src/dvbridge_placebo.h
+    src/dvbridge_creative.h src/dvbridge_policy.h src/dvbridge_metadata_bounds.h
+    src/cb1_master_reference.h src/cb1_cmv40.h src/cb1_hdr10_ai.h
+    src/cb1_l1l3_model.h adapters/mpv/dv_host.h
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/cb1)
+  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/dvbridge-core.pc"
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+  install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/dvbridge-core)
+  install(DIRECTORY LICENSES/ DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/dvbridge-core)
+  if(CB1_BUILD_TESTS)
+    add_executable(cb1-sdk-host-contract adapters/mpv/test_dv_host.c)
+    target_link_libraries(cb1-sdk-host-contract PRIVATE dvbridge_core)
+    add_test(NAME cb1_sdk_host_contract COMMAND cb1-sdk-host-contract)
+  endif()
+endif()

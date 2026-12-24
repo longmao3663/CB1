@@ -1,0 +1,11 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@/cb1
+
+Name: dvbridge-core
+Description: CB1 Reference development SDK (matched modified FFmpeg and libplacebo required)
+Version: 2.4.0
+Requires: libplacebo >= 7.372.0, libavutil >= 59.12.100, libavcodec >= 62, @CB1_PC_GL@, egl, libdrm, libva
+Libs: -L${libdir} -ldvbridge_core -ldl -lpthread -lm
+Cflags: -I${includedir}
