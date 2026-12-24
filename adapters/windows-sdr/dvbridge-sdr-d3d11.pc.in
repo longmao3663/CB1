@@ -1,0 +1,9 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+Name: dvbridge-sdr-d3d11
+Description: Native D3D11 CB1 restricted staged SDR candidate
+Version: 1
+Requires: libplacebo libavutil libavcodec libavformat
+Libs: -L${libdir} -ldvbridge_sdr_d3d11 -Wl,--gc-sections
+Cflags: -I${includedir}/cb1
