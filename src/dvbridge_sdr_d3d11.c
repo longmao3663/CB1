@@ -41,6 +41,51 @@ static struct pl_hook_res mask_l5(void *priv, const struct pl_hook_params *p)
 }
 
 unsigned dvbridge_d3d11_reference_hdr10_contract(void) { return 1; }
+unsigned dvbridge_d3d11_active_area_contract(void) { return 1; }
+
+/* Round source edge positions once, not the two widths independently.
+ * Coordinates describe edges, not pixel indices. Use 64-bit arithmetic. */
+static int mapped_edge(int edge, int source, int target)
+{
+    return ((int64_t)edge * target + source / 2) / source;
+}
+
+static bool reference_layout(struct dvbridge_sdr_d3d11_receipt *r,
+                            struct area_mask *mask, const AVDOVIMetadata *m,
+                            struct dvbridge_geometry g)
+{
+    int tw, th, sw=g.source_width, sh=g.source_height;
+    float crop[4];
+    if (g.target_width<=0 || g.target_height<=0 || !dvbridge_geometry_raster(g,&tw,&th) ||
+        !dvbridge_geometry_source(g,crop) || crop[0]!=0 || crop[1]!=0 ||
+        crop[2]!=sw || crop[3]!=sh || g.x<0 || g.y<0 || g.width<=0 || g.height<=0 ||
+        g.x>tw-g.width || g.y>th-g.height ||
+        g.placement[0] || g.placement[1] || g.placement[2] || g.placement[3] ||
+        g.linear_zoom || g.full_source_zoom) return false;
+    /* mpv determines the presentation aspect including SAR. Never infer it
+     * from coded BL size here, or recalculate a different rectangle. */
+    r->surface[0]=tw; r->surface[1]=th;
+    r->video_rect[0]=g.x; r->video_rect[1]=g.y;
+    r->video_rect[2]=g.x+g.width; r->video_rect[3]=g.y+g.height;
+    for (int i=0;i<m->num_ext_blocks;i++) {
+        const AVDOVIDmData *e=av_dovi_get_ext(m,i);
+        if (e->level!=5) continue;
+        if (r->l5_present) return false;  /* ambiguous source metadata */
+        r->l5_present=true;
+        unsigned *a=r->l5_margins;
+        a[0]=e->l5.left_offset; a[1]=e->l5.right_offset;
+        a[2]=e->l5.top_offset; a[3]=e->l5.bottom_offset;
+        if (a[0]>=(unsigned)sw || a[1]>=(unsigned)sw-a[0] ||
+            a[2]>=(unsigned)sh || a[3]>=(unsigned)sh-a[2]) return false;
+        if (g.ignore_l5) continue;
+        int x0=mapped_edge(a[0],sw,g.width), x1=mapped_edge(sw-a[1],sw,g.width);
+        int y0=mapped_edge(a[2],sh,g.height), y1=mapped_edge(sh-a[3],sh,g.height);
+        if (x0>=x1 || y0>=y1) return false;
+        mask->rect[0]=x0; mask->rect[1]=y0; mask->rect[2]=x1; mask->rect[3]=y1;
+        r->l5_applied=x0>0 || y0>0 || x1<g.width || y1<g.height;
+    }
+    return true;
+}
 
 static bool frame_valid(const struct pl_frame *f,int w,int h)
 {
@@ -117,15 +162,17 @@ bool dvbridge_sdr_d3d11_prepare(struct dvbridge_sdr_d3d11 *s,
         container=(struct pl_color_space){.primaries=PL_COLOR_PRIM_BT_709,.transfer=PL_COLOR_TRC_GAMMA22,
             .hdr={.min_luma=fmax(black,PL_COLOR_HDR_BLACK),.max_luma=peak}};
     }
-    int sw=geometry.source_width,sh=geometry.source_height,w,h;
-    float crop[4],dest[4];unsigned margins[4];
-    if(!dvbridge_geometry_raster(geometry,&w,&h) || !dvbridge_geometry_source(geometry,crop) ||
-       !dvbridge_geometry_destination(geometry,dest) || crop[0] || crop[1] || crop[2]!=sw || crop[3]!=sh ||
-       dest[0] || dest[1] || dest[2]!=w || dest[3]!=h || (int64_t)sw*h!=(int64_t)sh*w ||
-       !frame_valid(source,sw,sh) || source->repr.sys!=PL_COLOR_SYSTEM_DOLBYVISION ||
-       source->color.transfer!=PL_COLOR_TRC_PQ || !source->repr.dovi ||
-       !dvbridge_frame_area(margins,metadata,bytes,geometry))return false;
+    const int sw=geometry.source_width, sh=geometry.source_height;
+    const int w=geometry.width, h=geometry.height;
+    /* Retain the identical FP32 render graph in both modes. Changing hook
+     * presence can change the renderer's filter/pass fusion, invalidating a
+     * same-picture A/B even in the area common to both masks. */
+    struct area_mask mask={.rect={0,0,w,h}};
+    struct dvbridge_sdr_d3d11_receipt pending={.identity=*id,.container=container};
     const AVDOVIMetadata *m=metadata;
+    if (!reference_layout(&pending,&mask,m,geometry) || !frame_valid(source,sw,sh) ||
+        source->repr.sys!=PL_COLOR_SYSTEM_DOLBYVISION ||
+        source->color.transfer!=PL_COLOR_TRC_PQ || !source->repr.dovi) return false;
     const AVDOVIRpuDataHeader *header=av_dovi_get_header(m);
     bool fel=!header->disable_residual_flag && !dvbridge_dv_is_mel(m);
     if(fel){
@@ -149,7 +196,6 @@ bool dvbridge_sdr_d3d11_prepare(struct dvbridge_sdr_d3d11 *s,
     struct pl_frame target={.num_planes=1,.planes={{.texture=s->intermediate,.components=4,
             .component_mapping={0,1,2,3}}},.repr=pl_color_repr_rgb,.color=mapped.color,
             .crop={0,0,w,h}};
-    struct area_mask mask={.rect={margins[0],margins[2],w-margins[1],h-margins[3]}};
     const struct pl_hook hook={.stages=PL_HOOK_OUTPUT,.input=PL_HOOK_SIG_COLOR,
         .priv=&mask,.hook=mask_l5,.signature=0x445642524c350001ULL};
     const struct pl_hook *hooks[]={&hook};
@@ -157,11 +203,10 @@ bool dvbridge_sdr_d3d11_prepare(struct dvbridge_sdr_d3d11 *s,
     params.cb1_fast_chroma=true;params.cb1_fel_filter=0;params.min_fbo_precision=32;
     params.peak_detect_params=NULL;params.dither_params=NULL;params.frame_mixer=NULL;
     params.skip_caching_single_frame=true;params.border=PL_CLEAR_SKIP;
-    params.hooks=hooks;params.num_hooks=1;
+    params.hooks=hooks; params.num_hooks=1;
     pl_renderer_reset_errors(s->renderer,NULL);
     if(!checked_render(s,&image,&target,&params) || !mask.called || mask.failed)return false;
-    s->pending=(struct dvbridge_sdr_d3d11_receipt){.identity=*id,.fel_reconstructed=fel,
-        .container=container};
+    pending.fel_reconstructed=fel; s->pending=pending;
     s->reconstructed=mapped.color;s->ready=true;return true;
 }
 
@@ -169,8 +214,8 @@ bool dvbridge_sdr_d3d11_resolve(struct dvbridge_sdr_d3d11 *s,pl_tex dst,bool fli
 {
     if(!s || s->failed || !s->ready || s->resolved || !dst || dst==s->intermediate ||
        bits<8 || bits>16 || !dst->params.renderable || !dst->params.format ||
-       dst->params.format->num_components<3 || dst->params.w!=s->intermediate->params.w ||
-       dst->params.h!=s->intermediate->params.h)return false;
+       dst->params.format->num_components<3 || dst->params.w!=s->pending.surface[0] ||
+       dst->params.h!=s->pending.surface[1])return false;
     const bool hdr=s->pending.container.transfer==PL_COLOR_TRC_PQ;
     if(hdr && (bits!=10 || limited || dst->params.format->type!=PL_FMT_UNORM ||
        dst->params.format->num_components!=4 ||
@@ -184,12 +229,18 @@ bool dvbridge_sdr_d3d11_resolve(struct dvbridge_sdr_d3d11 *s,pl_tex dst,bool fli
     // only gamut/encoding/quantization remain, never a second display map.
     if(hdr)source.color.hdr=s->pending.container.hdr;
     struct pl_frame target=source;target.planes[0].texture=dst;target.planes[0].flipped=flipped;
+    /* The FP32 stage is picture-sized. Map it 1:1 into the exact display
+     * rectangle and clear any unused surface to opaque encoded black via
+     * libplacebo (including limited-range SDR). Never scale authored L5
+     * black bars or use a BL-only shortcut to create display letterboxes. */
+    const int *rect=s->pending.video_rect;
+    target.crop=(pl_rect2df){rect[0],rect[1],rect[2],rect[3]};
     target.color=s->pending.container;target.repr.levels=limited?PL_COLOR_LEVELS_LIMITED:PL_COLOR_LEVELS_FULL;
     target.repr.bits.sample_depth=target.repr.bits.color_depth=bits;
     struct pl_render_params params=pl_render_default_params;
     params.min_fbo_precision=32;params.peak_detect_params=NULL;params.frame_mixer=NULL;
     params.dither_params=&pl_dither_default_params;params.skip_caching_single_frame=true;
-    params.cb1_stable_pq=false;
+    params.cb1_stable_pq=false; params.border=PL_CLEAR_COLOR;
     if(!checked_render(s,&source,&target,&params)){dvbridge_sdr_d3d11_cancel(s);return false;}
     s->pending.target=dst;s->resolved=true;return true;
 }

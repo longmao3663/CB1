@@ -69,18 +69,28 @@ done:
     return frame;
 }
 
+#include <math.h>
+#include <string.h>
+#include "d3d11_active_area.h"
+
 #define CHECK(c) do { if(!(c)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#c);goto done;} } while(0)
 int main(int argc,char **argv)
 {
-    if(argc!=2 && argc!=3){fprintf(stderr,"Usage: d3d11-sdr-decode fixture.mp4 [--el]\n");return 2;}
-    AVFrame *av=decode_first(argv[1],false),*el=argc==3?decode_first(argv[1],true):NULL;
+    bool want_el=false,area=false;
+    for(int i=2;i<argc;i++){
+        if(!strcmp(argv[i],"--el"))want_el=true;
+        else if(!strcmp(argv[i],"--area"))area=true;
+        else return 2;
+    }
+    if(argc<2){fprintf(stderr,"Usage: d3d11-sdr-decode fixture.mp4 [--el] [--area]\n");return 2;}
+    AVFrame *av=decode_first(argv[1],false),*el=want_el?decode_first(argv[1],true):NULL;
     AVFrameSideData *sd=av?av_frame_get_side_data(av,AV_FRAME_DATA_DOVI_METADATA):NULL;
     if(!sd && el)sd=av_frame_get_side_data(el,AV_FRAME_DATA_DOVI_METADATA);
     pl_d3d11 dx=NULL;pl_tex uploaded[4]={0},el_uploaded[4]={0},out=NULL;
     struct pl_frame image={0},el_image={0};
     struct dvbridge_sdr_d3d11 *s=NULL;uint8_t *pixels=NULL;bool mapped=false,el_mapped=false;int ret=1;
     pl_log log=pl_log_create(PL_API_VER,pl_log_params(.log_cb=pl_log_simple,.log_priv=stderr,.log_level=PL_LOG_INFO));
-    CHECK(av && sd && (argc!=3 || el));
+    CHECK(av && sd && (!want_el || el));
     CHECK(dvbridge_metadata_bounds(sd->data,sd->size));
     const bool fel=!av_dovi_get_header((const AVDOVIMetadata*)sd->data)->disable_residual_flag &&
                    !dvbridge_dv_is_mel((const AVDOVIMetadata*)sd->data);
@@ -181,6 +191,16 @@ int main(int argc,char **argv)
     // A known solid black test image is legitimately constant in both outputs.
     CHECK((max10>min10 || (hi==0 && max10==0)) && dvbridge_sdr_d3d11_commit(s,&hid,out));
     printf("PQ packed reference min=%u max=%u hash=%016llx\n",min10,max10,(unsigned long long)qhash);
+    if (area) {
+        // Odd-sized swapchains, pillarbox and letterbox. Last case is the
+        // display ratio of an anamorphic scope picture supplied by the host.
+        double dar=(double)w/h;
+        for(int pq=0;pq<=1;pq++){
+            CHECK(rgb_layout_trial(dx->gpu,s,&image,sd,fel,pq,321,149,dar));
+            CHECK(rgb_layout_trial(dx->gpu,s,&image,sd,fel,pq,321,241,dar));
+            CHECK(rgb_layout_trial(dx->gpu,s,&image,sd,fel,pq,319,211,2.39));
+        }
+    }
     ret=0;
     puts("PASS: D3D11 staged SDR, actual decoded metadata, peak bounds/output readback, cancel/reset identity");
 done:

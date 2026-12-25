@@ -17,10 +17,17 @@ struct dvbridge_sdr_d3d11_receipt {
     struct pl_color_space container;
     pl_tex target;
     bool fel_reconstructed;
+    /* L5 metadata is in coded BL coordinates regardless of policy. Applied
+     * means the shader actually masked at least one destination pixel. */
+    bool l5_present, l5_applied;
+    unsigned l5_margins[4]; /* left, right, top, bottom, before scaling */
+    int video_rect[4];       /* half-open physical output rectangle */
+    int surface[2];          /* actual resolve target width, height */
 };
 // Bumped independently of the .420 placebo ABI. An old SDR-only static
 // archive cannot satisfy this link symbol.
 unsigned dvbridge_d3d11_reference_hdr10_contract(void);
+unsigned dvbridge_d3d11_active_area_contract(void);
 struct dvbridge_sdr_d3d11 *dvbridge_sdr_d3d11_create(pl_gpu gpu);
 void dvbridge_sdr_d3d11_destroy(struct dvbridge_sdr_d3d11 *s);
 void dvbridge_sdr_d3d11_reset(struct dvbridge_sdr_d3d11 *s);
