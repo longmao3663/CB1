@@ -134,8 +134,33 @@ int main(int argc,char **argv)
     const struct dvbridge_identity next={2,1,1};
     CHECK(dvbridge_sdr_d3d11_prepare(s,&policy,&next,&image,sd->data,sd->size,0,0,g));
     CHECK(dvbridge_sdr_d3d11_resolve(s,out,false,false,8));
-    CHECK(dvbridge_sdr_d3d11_output(s));dvbridge_sdr_d3d11_cancel(s);ret=0;
-    puts("PASS: D3D11 staged SDR, actual decoded metadata, output readback, cancel/reset identity");
+    CHECK(dvbridge_sdr_d3d11_output(s));dvbridge_sdr_d3d11_cancel(s);
+
+    /* The Windows renderer still accepts only SDR BT.709 gamma 2.2, black 0.
+     * Verify peak admission, actual target receipt and cancel for each value. */
+    const double peaks[]={19,20,120,500,501};
+    for(size_t i=0;i<sizeof(peaks)/sizeof(peaks[0]);i++){
+        struct dvbridge_policy tuned=policy;
+        tuned.revision=i+2;
+        tuned.sdr.peak_nits=peaks[i];
+        const struct dvbridge_identity trial={3,i+1,tuned.revision};
+        bool supported=peaks[i]>=20 && peaks[i]<=500;
+        CHECK(dvbridge_sdr_d3d11_prepare(s,&tuned,&trial,&image,sd->data,sd->size,0,0,g)==supported);
+        if(supported){
+            CHECK(dvbridge_sdr_d3d11_resolve(s,out,false,false,8));
+            receipt=dvbridge_sdr_d3d11_output(s);
+            CHECK(receipt && receipt->target==out && receipt->container.hdr.max_luma==peaks[i] &&
+                  receipt->container.primaries==PL_COLOR_PRIM_BT_709 &&
+                  receipt->container.transfer==PL_COLOR_TRC_GAMMA22 &&
+                  receipt->fel_reconstructed==fel);
+            CHECK(pl_tex_download(dx->gpu,pl_tex_transfer_params(.tex=out,.ptr=pixels)));
+            printf("D3D11 SDR requested=%.0f accepted=%.0f nits\n",peaks[i],receipt->container.hdr.max_luma);
+            dvbridge_sdr_d3d11_cancel(s);
+        }
+        CHECK(!dvbridge_sdr_d3d11_output(s));
+    }
+    ret=0;
+    puts("PASS: D3D11 staged SDR, actual decoded metadata, peak bounds/output readback, cancel/reset identity");
 done:
     free(pixels);dvbridge_sdr_d3d11_destroy(s);
     if(dx){if(mapped)pl_unmap_avframe(dx->gpu,&image);

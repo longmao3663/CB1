@@ -103,7 +103,7 @@ bool dvbridge_sdr_d3d11_prepare(struct dvbridge_sdr_d3d11 *s,
        !dvbridge_metadata_bounds(metadata,bytes) || !isfinite(pts) || !isfinite(el_pts))return false;
     double peak,gamma,black;
     if(!dvbridge_sdr_target(&policy->sdr,&peak,&gamma,&black) ||
-       peak!=80 || black!=0 || gamma!=2.2 ||
+       black!=0 || gamma!=2.2 ||
        policy->sdr.gamut!=DVBRIDGE_GAMUT_BT709)return false;
     int sw=geometry.source_width,sh=geometry.source_height,w,h;
     float crop[4],dest[4];unsigned margins[4];
