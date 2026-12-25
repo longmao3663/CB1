@@ -159,6 +159,28 @@ int main(int argc,char **argv)
         }
         CHECK(!dvbridge_sdr_d3d11_output(s));
     }
+    // Offscreen 10-bit output proof, not a display acknowledgement.
+    const struct dvbridge_policy hdr={.revision=20,.mode=DVBRIDGE_MODE_STANDARD};
+    const struct dvbridge_identity hid={4,1,20};
+    CHECK(dvbridge_d3d11_reference_hdr10_contract()==1);
+    CHECK(dvbridge_sdr_d3d11_prepare(s,&hdr,&hid,&image,sd->data,sd->size,0,0,g));
+    CHECK(!dvbridge_sdr_d3d11_resolve(s,out,false,false,8));
+    pl_tex_destroy(dx->gpu,&out);
+    pl_fmt pqfmt=pl_find_named_fmt(dx->gpu,"rgb10a2"); CHECK(pqfmt);
+    out=pl_tex_create(dx->gpu,pl_tex_params(.w=w,.h=h,.format=pqfmt,.renderable=true,.host_readable=true));
+    CHECK(out && !dvbridge_sdr_d3d11_resolve(s,out,false,true,10));
+    CHECK(dvbridge_sdr_d3d11_resolve(s,out,false,false,10));
+    receipt=dvbridge_sdr_d3d11_output(s);
+    CHECK(receipt && receipt->fel_reconstructed==fel && receipt->container.transfer==PL_COLOR_TRC_PQ &&
+          receipt->container.primaries==PL_COLOR_PRIM_BT_2020 && receipt->container.hdr.max_luma>=1 &&
+          receipt->target==out && pl_tex_download(dx->gpu,pl_tex_transfer_params(.tex=out,.ptr=pixels)));
+    const uint32_t *px=(const uint32_t*)pixels;
+    unsigned min10=1023,max10=0; uint64_t qhash=UINT64_C(14695981039346656037);
+    for(size_t i=0;i<(size_t)w*h;i++){uint32_t v=px[i]&0x3fffffffu;qhash=(qhash^v)*UINT64_C(1099511628211);
+        for(int k=0;k<3;k++){unsigned c=v>>(k*10)&1023;if(c<min10)min10=c;if(c>max10)max10=c;}}
+    // A known solid black test image is legitimately constant in both outputs.
+    CHECK((max10>min10 || (hi==0 && max10==0)) && dvbridge_sdr_d3d11_commit(s,&hid,out));
+    printf("PQ packed reference min=%u max=%u hash=%016llx\n",min10,max10,(unsigned long long)qhash);
     ret=0;
     puts("PASS: D3D11 staged SDR, actual decoded metadata, peak bounds/output readback, cancel/reset identity");
 done:

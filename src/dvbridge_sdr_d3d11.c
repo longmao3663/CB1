@@ -40,6 +40,8 @@ static struct pl_hook_res mask_l5(void *priv, const struct pl_hook_params *p)
     return (struct pl_hook_res){.failed=m->failed,.output=PL_HOOK_SIG_NONE};
 }
 
+unsigned dvbridge_d3d11_reference_hdr10_contract(void) { return 1; }
+
 static bool frame_valid(const struct pl_frame *f,int w,int h)
 {
     if (!f || f->num_planes<1 || f->num_planes>4 || f->rotation || f->num_overlays ||
@@ -98,13 +100,23 @@ bool dvbridge_sdr_d3d11_prepare(struct dvbridge_sdr_d3d11 *s,
     struct dvbridge_geometry geometry)
 {
     if(!s || s->failed || s->ready || !policy || !id || !id->revision ||
-       id->revision!=policy->revision || policy->mode!=DVBRIDGE_MODE_SDR ||
+       id->revision!=policy->revision ||
+       (policy->mode!=DVBRIDGE_MODE_SDR && policy->mode!=DVBRIDGE_MODE_STANDARD) ||
        dvbridge_policy_validate(policy)!=DVBRIDGE_POLICY_VALID ||
        !dvbridge_metadata_bounds(metadata,bytes) || !isfinite(pts) || !isfinite(el_pts))return false;
-    double peak,gamma,black;
-    if(!dvbridge_sdr_target(&policy->sdr,&peak,&gamma,&black) ||
-       black!=0 || gamma!=2.2 ||
-       policy->sdr.gamut!=DVBRIDGE_GAMUT_BT709)return false;
+    struct pl_color_space container;
+    if (policy->mode==DVBRIDGE_MODE_STANDARD) {
+        // Source-referenced HDR10; no SDR detour and no invented target peak.
+        // This is not a calibrated Expert mapping or Dolby HDMI transport.
+        if (!dvbridge_hdr10_target(&container,metadata,bytes)) return false;
+        container.hdr.prim=*pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
+    } else {
+        double peak,gamma,black;
+        if(!dvbridge_sdr_target(&policy->sdr,&peak,&gamma,&black) ||
+           black!=0 || gamma!=2.2 || policy->sdr.gamut!=DVBRIDGE_GAMUT_BT709)return false;
+        container=(struct pl_color_space){.primaries=PL_COLOR_PRIM_BT_709,.transfer=PL_COLOR_TRC_GAMMA22,
+            .hdr={.min_luma=fmax(black,PL_COLOR_HDR_BLACK),.max_luma=peak}};
+    }
     int sw=geometry.source_width,sh=geometry.source_height,w,h;
     float crop[4],dest[4];unsigned margins[4];
     if(!dvbridge_geometry_raster(geometry,&w,&h) || !dvbridge_geometry_source(geometry,crop) ||
@@ -149,8 +161,7 @@ bool dvbridge_sdr_d3d11_prepare(struct dvbridge_sdr_d3d11 *s,
     pl_renderer_reset_errors(s->renderer,NULL);
     if(!checked_render(s,&image,&target,&params) || !mask.called || mask.failed)return false;
     s->pending=(struct dvbridge_sdr_d3d11_receipt){.identity=*id,.fel_reconstructed=fel,
-        .container={.primaries=PL_COLOR_PRIM_BT_709,.transfer=PL_COLOR_TRC_GAMMA22,
-        .hdr={.min_luma=fmax(black,PL_COLOR_HDR_BLACK),.max_luma=peak}}};
+        .container=container};
     s->reconstructed=mapped.color;s->ready=true;return true;
 }
 
@@ -160,9 +171,18 @@ bool dvbridge_sdr_d3d11_resolve(struct dvbridge_sdr_d3d11 *s,pl_tex dst,bool fli
        bits<8 || bits>16 || !dst->params.renderable || !dst->params.format ||
        dst->params.format->num_components<3 || dst->params.w!=s->intermediate->params.w ||
        dst->params.h!=s->intermediate->params.h)return false;
-    for(int c=0;c<3;c++)if(dst->params.format->component_depth[c]<(int)bits)return false;
+    const bool hdr=s->pending.container.transfer==PL_COLOR_TRC_PQ;
+    if(hdr && (bits!=10 || limited || dst->params.format->type!=PL_FMT_UNORM ||
+       dst->params.format->num_components!=4 ||
+       dst->params.format->component_depth[3]!=2))return false;
+    for(int c=0;c<3;c++)
+        if(dst->params.format->component_depth[c]<(int)bits ||
+           (hdr && dst->params.format->component_depth[c]!=10))return false;
     struct pl_frame source={.num_planes=1,.planes={{.texture=s->intermediate,.components=4,
             .component_mapping={0,1,2,3}}},.repr=pl_color_repr_rgb,.color=s->reconstructed};
+    // Source and destination share the resolved absolute luminance envelope;
+    // only gamut/encoding/quantization remain, never a second display map.
+    if(hdr)source.color.hdr=s->pending.container.hdr;
     struct pl_frame target=source;target.planes[0].texture=dst;target.planes[0].flipped=flipped;
     target.color=s->pending.container;target.repr.levels=limited?PL_COLOR_LEVELS_LIMITED:PL_COLOR_LEVELS_FULL;
     target.repr.bits.sample_depth=target.repr.bits.color_depth=bits;

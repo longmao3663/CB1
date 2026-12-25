@@ -36,3 +36,5 @@ Both the FFmpeg metadata ABI markers and all six CB1 libplacebo ABI markers
 must match. This separate static-library target does not alter the existing
 Linux GLES renderer or install a global dependency. A caller enabling the
 adapter must use GPL-enabled mpv.
+
+Windows source-referenced HDR10 is distinct from SDR, Expert, Master and TV-led. An admitted Dolby picture (including exact EL for FEL) reconstructs to FP32 PQ, then resolves directly to full-range RGB10A2 BT.2020/PQ. Nominal HDR mastering peak comes from the validated RPU (L6 first, otherwise source_max_pq); CLL/FALL are unknown. The 20-500 nit SDR profile does not govern this route. D3D11 shader readback does not attest physical display signalling.

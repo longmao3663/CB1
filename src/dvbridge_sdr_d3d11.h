@@ -18,6 +18,9 @@ struct dvbridge_sdr_d3d11_receipt {
     pl_tex target;
     bool fel_reconstructed;
 };
+// Bumped independently of the .420 placebo ABI. An old SDR-only static
+// archive cannot satisfy this link symbol.
+unsigned dvbridge_d3d11_reference_hdr10_contract(void);
 struct dvbridge_sdr_d3d11 *dvbridge_sdr_d3d11_create(pl_gpu gpu);
 void dvbridge_sdr_d3d11_destroy(struct dvbridge_sdr_d3d11 *s);
 void dvbridge_sdr_d3d11_reset(struct dvbridge_sdr_d3d11 *s);
